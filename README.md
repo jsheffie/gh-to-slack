@@ -98,6 +98,11 @@ list. These fully-qualified specs work from any directory, even one that
 isn't a git repo at all; bare numbers and list mode still require the
 current directory to be a GitHub repo.
 
+A spec names a local clone, not a GitHub `owner/repo`: `gh` picks the GitHub
+repo from that clone's git remote. The spec's own type wins over the
+subcommand (`gh-clippy pr api:issue:9` fetches issue 9). Output lines don't
+include the repo name, but each `#number` links to the right repo.
+
 Output is no longer re-sorted: `pr` and `issue` list in the order the GitHub CLI
 returns, and named items list in the order you passed them. (`activity` still
 sorts newest-first.)

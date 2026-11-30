@@ -214,35 +214,60 @@ Options:
   -h, --help  Show this help message and exit.
 
 Arguments:
-  NUMBER      One or more PR/issue numbers in the current repo (e.g. 12595).
-              When specified, --all and --limit are ignored and items print
-              in the order listed.
-  SPEC        An item in another repo: <repodir>:<pr|issue>:<number>, e.g.
-              django:pr:100. The repo dir resolves under ~/workspace
-              (override with GH_CLIPPY_WORKSPACE). Specs and numbers may be
-              mixed; PRs and issues may be mixed. Cannot combine with --user.
-              SPEC works from any directory; bare NUMBER requires the
-              current directory to be a GitHub repo.
+  NUMBER      A PR/issue number in the current repo (e.g. 12595). The
+              subcommand sets the type: "pr 42" is PR #42.
+  SPEC        An item in any local repo: <repodir>:<pr|issue>:<number>,
+              e.g. django:pr:100. See "Multiple repos" below.
+
+  With NUMBERs or SPECs, --all and --limit are ignored, and items print in
+  the order listed.
+
+Multiple repos:
+  A SPEC names a local clone, not a GitHub owner/repo. <repodir> is one
+  directory name under ~/workspace (or GH_CLIPPY_WORKSPACE), so django:pr:100
+  runs "gh pr view 100" inside ~/workspace/django, and gh takes the GitHub
+  repo from that clone's git remote.
+
+  - The SPEC's type wins over the subcommand: "pr api:issue:9" fetches
+    issue 9. The subcommand only sets the type of bare NUMBERs.
+  - Any number of repos, PRs and issues, SPECs and NUMBERs can be mixed in
+    one list. Items are fetched one at a time, in the order listed.
+  - SPECs alone work from any directory. A bare NUMBER needs the current
+    directory to be a GitHub repo.
+  - Cannot be combined with --user.
+  - Lines read "emoji title #number" without the repo name; each #number
+    links to the right repo.
+  - A missing directory or an unknown number stops the run with an error.
+  - stack crosses repos too: piped "gh stack view --json" identifies each PR
+    by URL, so its repo comes from the URL and no local clone is needed.
+
+  $(basename "$0") pr django:pr:100                  # PR 100 in ~/workspace/django
+  $(basename "$0") pr django:pr:100 api:issue:42     # Two repos, a PR and an issue
+  $(basename "$0") issue 7 django:pr:100             # Issue 7 here, then a django PR
+
+Environment:
+  GH_CLIPPY_WORKSPACE  Root for SPEC repo dirs (default: ~/workspace).
+  TERMINAL_ICONS       Terminal icon style: text, inline (iTerm2/WezTerm
+                       images) or kitty (kitty/Ghostty images). Default:
+                       detected from the terminal.
 
 Examples:
-  $(basename "$0") pr                    # Open, ready-for-review PRs
-  $(basename "$0") pr --all              # All PRs (merged, closed, draft, etc.)
-  $(basename "$0") pr 12595 12593        # Specific PRs by number
-  $(basename "$0") issue                 # Open issues assigned to me
-  $(basename "$0") issue --all           # All issues (open + closed)
-  $(basename "$0") issue 42 57           # Specific issues by number
-  $(basename "$0") pr --user octocat          # Open PRs by octocat
-  $(basename "$0") issue --user bob --user ben # Issues for multiple users
-  $(basename "$0") pr --limit 20              # Open PRs, up to 20
-  gh stack view --json | $(basename "$0") stack   # Stack PRs, piped
-  $(basename "$0") stack                   # Stack PRs, self-fetched
-  $(basename "$0") users                   # List collaborators with links
-  $(basename "$0") activity                # Recent issues & PRs
-  $(basename "$0") activity --user-display # With usernames shown
-  $(basename "$0") activity --limit 5      # 5 items per section
-  $(basename "$0") pr --teams              # Rich-text table for MS Teams
-  $(basename "$0") pr django:pr:100                  # PR from another repo
-  $(basename "$0") pr django:pr:100 myrepo:issue:42   # Mixed, in listed order
+  $(basename "$0") pr                            # Open, ready-for-review PRs
+  $(basename "$0") pr --all                      # All PRs: merged, closed, draft, ...
+  $(basename "$0") pr 12595 12593                # Specific PRs by number
+  $(basename "$0") pr --limit 20                 # Open PRs, up to 20
+  $(basename "$0") pr --user octocat             # Open PRs by octocat
+  $(basename "$0") issue                         # Open issues assigned to me
+  $(basename "$0") issue --all                   # All issues (open + closed)
+  $(basename "$0") issue 42 57                   # Specific issues by number
+  $(basename "$0") issue --user bob --user ben   # Issues for multiple users
+  gh stack view --json | $(basename "$0") stack  # Stack PRs, piped
+  $(basename "$0") stack                         # Stack PRs, self-fetched
+  $(basename "$0") users                         # List collaborators with links
+  $(basename "$0") activity                      # Recent issues & PRs
+  $(basename "$0") activity --user-display       # With usernames shown
+  $(basename "$0") activity --limit 5            # 5 items per section
+  $(basename "$0") pr --teams                    # Rich-text table for MS Teams
 EOF
   exit 0
 }
