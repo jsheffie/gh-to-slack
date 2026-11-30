@@ -42,8 +42,9 @@ jobs:
         run: |
           set +e
           # Named PRs, not list mode: list mode filters by @me, which a
-          # workflow token cannot resolve.
-          ./scripts/gh-clippy.sh pr 53 51 >out.txt 2>err.txt
+          # workflow token cannot resolve. Runner stdin is a pipe, which the
+          # stray-stdin guard rejects, so close it.
+          ./scripts/gh-clippy.sh pr 53 51 </dev/null >out.txt 2>err.txt
           status=$?
           set -e
           cat out.txt err.txt
