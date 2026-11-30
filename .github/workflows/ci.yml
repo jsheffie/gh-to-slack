@@ -51,3 +51,15 @@ jobs:
           test "$status" -eq 1
           grep -q '/pull/53' out.txt
           grep -q 'not copied to clipboard: no graphical session' err.txt
+      - name: gh-clippy owner/repo specs, run outside any repo
+        working-directory: ${{ runner.temp }}
+        run: |
+          set +e
+          "$GITHUB_WORKSPACE/scripts/gh-clippy.sh" pr jsheffie/gh-to-slack:pr:53 jsheffie/gh-to-slack:issue:52 </dev/null >out.txt 2>err.txt
+          status=$?
+          set -e
+          cat out.txt err.txt
+          test "$status" -eq 1
+          grep -q '/pull/53' out.txt
+          grep -q '/issues/52' out.txt
+          grep -q 'not copied to clipboard: no graphical session' err.txt
