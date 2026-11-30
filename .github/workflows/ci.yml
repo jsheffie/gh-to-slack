@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: shellcheck scripts/*.sh
+
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: ./scripts/gh-clippy.sh --help
+      - run: ./scripts/gh-clippy.sh --version
+      - run: ./scripts/gh-syms.sh --help
+      - run: ./scripts/gh-syms.sh --version
+
+  # A runner has no display, so the clipboard copy fails. That still runs the
+  # whole fetch and render pipeline, and checks the output is printed and the
+  # failure is reported instead of crashing.
+  linux-no-display:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: gh-clippy pr without a graphical session
+        run: |
+          set +e
+          # Named PRs, not list mode: list mode filters by @me, which a
+          # workflow token cannot resolve. Runner stdin is a pipe, which the
+          # stray-stdin guard rejects, so close it.
+          ./scripts/gh-clippy.sh pr 53 51 </dev/null >out.txt 2>err.txt
+          status=$?
+          set -e
+          cat out.txt err.txt
+          test "$status" -eq 1
+          grep -q '/pull/53' out.txt
+          grep -q 'not copied to clipboard: no graphical session' err.txt

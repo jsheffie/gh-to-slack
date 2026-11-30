@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-macOS shell scripts that format GitHub CLI (`gh`) output (PRs, issues, etc.) into rich text and copy it to the clipboard for pasting into Slack with clickable links and custom emoji.
+Shell scripts (macOS and Linux) that format GitHub CLI (`gh`) output (PRs, issues, etc.) into rich text and copy it to the clipboard for pasting into Slack with clickable links and custom emoji.
 
 ## Architecture
 
@@ -13,7 +13,14 @@ Scripts live in `scripts/`:
 **`gh-clippy.sh`** — formats GitHub PRs/issues as rich text for Slack:
 1. Calls `gh` CLI to fetch JSON data
 2. Uses `jq` to transform JSON into HTML (with `<a>` links) and plain text
-3. Uses an inline Swift snippet (`swift -e`) with `AppKit`/`NSPasteboard` to copy both `public.html` and plain string types to the macOS clipboard — Slack preserves hyperlinks from the HTML pasteboard type
+3. `finish()` copies to the clipboard via `copy_to_clipboard()`, prints the terminal rendering, and exits. Every subcommand ends there; never add another clipboard call site.
+   - macOS: inline Swift snippet (`swift -e`) with `NSPasteboard`, writing both HTML and plain-text types
+   - Linux: `wl-copy --type text/html` (Wayland) or `xclip -t text/html` (X11). These hold one format per copy, so Linux gets HTML only
+   - No backend: output is still printed, then the reason goes to stderr and the exit status is 1
+
+Slack preserves hyperlinks from the HTML type.
+
+Terminal icons (`render_icon`) are images via the iTerm2 protocol (iTerm2, WezTerm) or the kitty graphics protocol (kitty, Ghostty), else ANSI glyphs. `TERMINAL_ICONS=text|inline|kitty` overrides detection.
 
 ### The `stack` subcommand
 
@@ -93,15 +100,15 @@ gh stack view --json | ./scripts/gh-clippy.sh stack
 
 ## Dependencies
 
-- macOS (uses `NSPasteboard` via Swift) — required for `gh-clippy.sh` only
-- `gh` CLI (authenticated) — required for `gh-clippy.sh` only
-- `jq` — required for `gh-clippy.sh` only
-- Swift runtime (ships with Xcode / Command Line Tools) — required for `gh-clippy.sh` only
+- `gh` CLI (authenticated) - required for `gh-clippy.sh` only
+- `jq` - required for `gh-clippy.sh` only
+- Clipboard backend - required for `gh-clippy.sh` only: Swift runtime (Xcode / Command Line Tools) on macOS, `wl-clipboard` (Wayland) or `xclip` (X11) on Linux
 - `git` — required for `gh-syms.sh`
 
 ## Conventions
 
 - Scripts use `set -euo pipefail`
+- Scripts must run on both macOS (bash 3.2, BSD tools) and Linux (GNU tools): no `sed -i`, no unwrapped `base64`, no bash 4+ features. CI (`.github/workflows/ci.yml`) runs shellcheck and smoke tests on both
 - PR state is mapped to custom Slack emoji (`:git--merged:`, `:git--approved:`, etc.) via jq
 - Output lines carry no date: `emoji title #number` (`activity` still sorts by `updatedAt`)
 

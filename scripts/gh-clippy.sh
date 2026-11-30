@@ -6,7 +6,7 @@
 
 set -euo pipefail
 
-VERSION="1.0.12"
+VERSION="1.1.0"
 RELEASES_URL="https://github.com/jsheffie/gh-to-slack/releases"
 
 # Root that `<repodir>:<type>:<number>` arguments resolve under.
@@ -14,8 +14,20 @@ WORKSPACE_ROOT="${GH_CLIPPY_WORKSPACE:-$HOME/workspace}"
 
 # ── Inline icon support ──────────────────────────────────────────────
 
+# Resolve the real script location, following symlinks (e.g. a
+# ~/.local/bin/gh-clippy link into a checkout), so ../icons is found.
+script_path="$0"
+while [ -L "$script_path" ]; do
+  link_dir="$(cd -P "$(dirname "$script_path")" && pwd)"
+  script_path="$(readlink "$script_path")"
+  case "$script_path" in
+    /*) ;;
+    *) script_path="${link_dir}/${script_path}" ;;
+  esac
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$script_path")" && pwd)"
+
 # Resolve icon directory
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ICON_DIR=""
 if [ -d "$(brew --prefix 2>/dev/null)/share/gh-to-slack/icons" ]; then
   ICON_DIR="$(brew --prefix)/share/gh-to-slack/icons"
@@ -23,15 +35,27 @@ elif [ -d "${SCRIPT_DIR}/../icons" ]; then
   ICON_DIR="${SCRIPT_DIR}/../icons"
 fi
 
-# Determine icon mode: inline (images) or text (ANSI fallback)
+# Determine icon mode:
+#   inline - images via the iTerm2 protocol (OSC 1337): iTerm2, WezTerm
+#   kitty  - images via the kitty graphics protocol: kitty, Ghostty
+#   text   - ANSI-colored glyphs (everything else, including multiplexers)
+# TERMINAL_ICONS=text|inline|kitty overrides detection.
 resolve_icon_mode() {
   case "${TERMINAL_ICONS:-}" in
-    text)   echo "text" ;;
-    inline) echo "inline" ;;
+    text|inline|kitty) echo "$TERMINAL_ICONS" ;;
     *)
       case "${TERM_PROGRAM:-}" in
-        iTerm.app|kitty|WezTerm) echo "inline" ;;
-        *) echo "text" ;;
+        iTerm.app|WezTerm) echo "inline" ;;
+        ghostty|kitty) echo "kitty" ;;
+        *)
+          # kitty sets TERM rather than TERM_PROGRAM; tmux and other
+          # multiplexers replace TERM, so this never fires inside one.
+          if [ "${TERM:-}" = "xterm-kitty" ]; then
+            echo "kitty"
+          else
+            echo "text"
+          fi
+          ;;
       esac
       ;;
   esac
@@ -40,22 +64,49 @@ resolve_icon_mode() {
 ICON_MODE=$(resolve_icon_mode)
 
 # Fall back to text if icon directory not found
-if [ "$ICON_MODE" = "inline" ] && [ -z "$ICON_DIR" ]; then
+if [ "$ICON_MODE" != "text" ] && [ -z "$ICON_DIR" ]; then
   ICON_MODE="text"
 fi
+
+# Draw a PNG with the kitty graphics protocol, 2 columns x 1 row like the
+# iTerm2 path. Payloads over 4096 bytes must be chunked (m=1 means more
+# follows). q=2 stops the terminal from writing a reply onto stdin.
+# Usage: kitty_image <base64-png>
+kitty_image() {
+  local data="$1" chunk more first=1
+  while [ -n "$data" ]; do
+    chunk="${data:0:4096}"
+    data="${data:4096}"
+    more=0
+    if [ -n "$data" ]; then more=1; fi
+    if [ "$first" = 1 ]; then
+      printf '\033_Ga=T,f=100,c=2,r=1,q=2,m=%d;%s\033\\' "$more" "$chunk"
+      first=0
+    else
+      printf '\033_Gm=%d;%s\033\\' "$more" "$chunk"
+    fi
+  done
+}
 
 # Render an icon as either an inline image or ANSI text.
 # Usage: render_icon <icon-name> <ansi-fallback>
 render_icon() {
   local name="$1"
   local fallback="$2"
+  local png="${ICON_DIR}/${name}.png"
 
-  if [ "$ICON_MODE" = "inline" ] && [ -f "${ICON_DIR}/${name}.png" ]; then
-    local b64
-    b64=$(base64 < "${ICON_DIR}/${name}.png")
-    printf '\033]1337;File=inline=1;width=2;height=1;preserveAspectRatio=1:%s\a' "$b64"
-  else
+  if [ "$ICON_MODE" = "text" ] || [ ! -f "$png" ]; then
     printf '%b' "$fallback"
+    return
+  fi
+
+  # GNU base64 wraps at 76 columns; a newline inside the escape breaks it.
+  local b64
+  b64=$(base64 < "$png" | tr -d '\n')
+  if [ "$ICON_MODE" = "kitty" ]; then
+    kitty_image "$b64"
+  else
+    printf '\033]1337;File=inline=1;width=2;height=1;preserveAspectRatio=1:%s\a' "$b64"
   fi
 }
 
@@ -70,12 +121,78 @@ ICON_ISSUE_OPEN=$(render_icon "issue-open" "\033[33m●\033[0m")
 ICON_ISSUE_CLOSED=$(render_icon "issue-closed" "\033[31m●\033[0m")
 ICON_TECHNOLOGIST=$(render_icon "technologist" ":technologist:")
 
+# ── Clipboard ────────────────────────────────────────────────────────
+
+OS_NAME="$(uname -s)"
+if [ "$OS_NAME" = "Darwin" ]; then
+  PASTE_KEY="Cmd+V"
+else
+  PASTE_KEY="Ctrl+V"
+fi
+
+# Copy rich text to the system clipboard. On failure, returns 1 and leaves
+# the reason in CLIPBOARD_ERROR.
+#
+# macOS offers an HTML and a plain-text flavor side by side. wl-copy and
+# xclip offer one format per copy, so Linux gets HTML only: Slack and Teams
+# read text/html, while a plain-text-only app receives the markup.
+# Usage: copy_to_clipboard <html> <plain>
+CLIPBOARD_ERROR=""
+copy_to_clipboard() {
+  local html="$1" plain="$2"
+
+  if [ "$OS_NAME" = "Darwin" ]; then
+    CLIPBOARD_HTML="$html" CLIPBOARD_PLAIN="$plain" swift -e '
+import AppKit
+let html = ProcessInfo.processInfo.environment["CLIPBOARD_HTML"]!
+let plain = ProcessInfo.processInfo.environment["CLIPBOARD_PLAIN"]!
+let pb = NSPasteboard.general
+pb.clearContents()
+pb.setString(html, forType: .html)
+pb.setString(plain, forType: .string)
+' || { CLIPBOARD_ERROR="the Swift clipboard helper failed (needs Xcode Command Line Tools: xcode-select --install)"; return 1; }
+    return 0
+  fi
+
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then
+    printf '%s' "$html" | wl-copy --type text/html
+  elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; then
+    printf '%s' "$html" | xclip -selection clipboard -t text/html
+  elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    CLIPBOARD_ERROR="wl-copy not found. Install wl-clipboard (e.g. pacman -S wl-clipboard, apt install wl-clipboard)."
+    return 1
+  elif [ -n "${DISPLAY:-}" ]; then
+    CLIPBOARD_ERROR="xclip not found. Install xclip (e.g. pacman -S xclip, apt install xclip)."
+    return 1
+  else
+    CLIPBOARD_ERROR="no graphical session (neither WAYLAND_DISPLAY nor DISPLAY is set)."
+    return 1
+  fi
+}
+
+# Copy to the clipboard, print the terminal rendering, and exit.
+# Exits 1 if the clipboard copy failed, after still printing the output.
+# Usage: finish <html> <plain> <terminal> <paste-target>
+finish() {
+  local copied=true
+  copy_to_clipboard "$1" "$2" || copied=false
+
+  printf '%s\n' "$3"
+  echo ""
+  if [ "$copied" = true ]; then
+    echo "Copied to clipboard - ${PASTE_KEY} into $4"
+    exit 0
+  fi
+  echo "Error: not copied to clipboard: ${CLIPBOARD_ERROR}" >&2
+  exit 1
+}
+
 usage() {
   cat <<EOF
 Usage: $(basename "$0") <pr|issue|stack|activity|users> [OPTIONS] [NUMBER|SPEC ...]
 
 Format GitHub PRs or issues for pasting into Slack.
-Copies rich text to clipboard — Cmd+V into Slack gives clickable links.
+Copies rich text to clipboard - ${PASTE_KEY} into Slack gives clickable links.
 
 Subcommands:
   pr          List PRs authored by you.
@@ -97,35 +214,60 @@ Options:
   -h, --help  Show this help message and exit.
 
 Arguments:
-  NUMBER      One or more PR/issue numbers in the current repo (e.g. 12595).
-              When specified, --all and --limit are ignored and items print
-              in the order listed.
-  SPEC        An item in another repo: <repodir>:<pr|issue>:<number>, e.g.
-              django:pr:100. The repo dir resolves under ~/workspace
-              (override with GH_CLIPPY_WORKSPACE). Specs and numbers may be
-              mixed; PRs and issues may be mixed. Cannot combine with --user.
-              SPEC works from any directory; bare NUMBER requires the
-              current directory to be a GitHub repo.
+  NUMBER      A PR/issue number in the current repo (e.g. 12595). The
+              subcommand sets the type: "pr 42" is PR #42.
+  SPEC        An item in any local repo: <repodir>:<pr|issue>:<number>,
+              e.g. django:pr:100. See "Multiple repos" below.
+
+  With NUMBERs or SPECs, --all and --limit are ignored, and items print in
+  the order listed.
+
+Multiple repos:
+  A SPEC names a local clone, not a GitHub owner/repo. <repodir> is one
+  directory name under ~/workspace (or GH_CLIPPY_WORKSPACE), so django:pr:100
+  runs "gh pr view 100" inside ~/workspace/django, and gh takes the GitHub
+  repo from that clone's git remote.
+
+  - The SPEC's type wins over the subcommand: "pr api:issue:9" fetches
+    issue 9. The subcommand only sets the type of bare NUMBERs.
+  - Any number of repos, PRs and issues, SPECs and NUMBERs can be mixed in
+    one list. Items are fetched one at a time, in the order listed.
+  - SPECs alone work from any directory. A bare NUMBER needs the current
+    directory to be a GitHub repo.
+  - Cannot be combined with --user.
+  - Lines read "emoji title #number" without the repo name; each #number
+    links to the right repo.
+  - A missing directory or an unknown number stops the run with an error.
+  - stack crosses repos too: piped "gh stack view --json" identifies each PR
+    by URL, so its repo comes from the URL and no local clone is needed.
+
+  $(basename "$0") pr django:pr:100                  # PR 100 in ~/workspace/django
+  $(basename "$0") pr django:pr:100 api:issue:42     # Two repos, a PR and an issue
+  $(basename "$0") issue 7 django:pr:100             # Issue 7 here, then a django PR
+
+Environment:
+  GH_CLIPPY_WORKSPACE  Root for SPEC repo dirs (default: ~/workspace).
+  TERMINAL_ICONS       Terminal icon style: text, inline (iTerm2/WezTerm
+                       images) or kitty (kitty/Ghostty images). Default:
+                       detected from the terminal.
 
 Examples:
-  $(basename "$0") pr                    # Open, ready-for-review PRs
-  $(basename "$0") pr --all              # All PRs (merged, closed, draft, etc.)
-  $(basename "$0") pr 12595 12593        # Specific PRs by number
-  $(basename "$0") issue                 # Open issues assigned to me
-  $(basename "$0") issue --all           # All issues (open + closed)
-  $(basename "$0") issue 42 57           # Specific issues by number
-  $(basename "$0") pr --user octocat          # Open PRs by octocat
-  $(basename "$0") issue --user bob --user ben # Issues for multiple users
-  $(basename "$0") pr --limit 20              # Open PRs, up to 20
-  gh stack view --json | $(basename "$0") stack   # Stack PRs, piped
-  $(basename "$0") stack                   # Stack PRs, self-fetched
-  $(basename "$0") users                   # List collaborators with links
-  $(basename "$0") activity                # Recent issues & PRs
-  $(basename "$0") activity --user-display # With usernames shown
-  $(basename "$0") activity --limit 5      # 5 items per section
-  $(basename "$0") pr --teams              # Rich-text table for MS Teams
-  $(basename "$0") pr django:pr:100                  # PR from another repo
-  $(basename "$0") pr django:pr:100 myrepo:issue:42   # Mixed, in listed order
+  $(basename "$0") pr                            # Open, ready-for-review PRs
+  $(basename "$0") pr --all                      # All PRs: merged, closed, draft, ...
+  $(basename "$0") pr 12595 12593                # Specific PRs by number
+  $(basename "$0") pr --limit 20                 # Open PRs, up to 20
+  $(basename "$0") pr --user octocat             # Open PRs by octocat
+  $(basename "$0") issue                         # Open issues assigned to me
+  $(basename "$0") issue --all                   # All issues (open + closed)
+  $(basename "$0") issue 42 57                   # Specific issues by number
+  $(basename "$0") issue --user bob --user ben   # Issues for multiple users
+  gh stack view --json | $(basename "$0") stack  # Stack PRs, piped
+  $(basename "$0") stack                         # Stack PRs, self-fetched
+  $(basename "$0") users                         # List collaborators with links
+  $(basename "$0") activity                      # Recent issues & PRs
+  $(basename "$0") activity --user-display       # With usernames shown
+  $(basename "$0") activity --limit 5            # 5 items per section
+  $(basename "$0") pr --teams                    # Rich-text table for MS Teams
 EOF
   exit 0
 }
@@ -240,24 +382,7 @@ if [ "$subcommand" = "users" ]; then
     terminal_plain+="$osc_line"
   done
 
-  # Copy to clipboard
-  export CLIPBOARD_HTML="$html"
-  export CLIPBOARD_PLAIN="$slack_plain"
-  swift -e '
-import AppKit
-let html = ProcessInfo.processInfo.environment["CLIPBOARD_HTML"]!
-let plain = ProcessInfo.processInfo.environment["CLIPBOARD_PLAIN"]!
-let pb = NSPasteboard.general
-pb.clearContents()
-pb.setString(html, forType: .html)
-pb.setString(plain, forType: .string)
-'
-
-  # Terminal display
-  printf '%s\n' "$terminal_plain"
-  echo ""
-  echo "Copied to clipboard — Cmd+V into Slack for clickable links"
-  exit 0
+  finish "$html" "$slack_plain" "$terminal_plain" "Slack for clickable links"
 fi
 
 # ── Activity subcommand (short-circuit) ──────────────────────────────
@@ -379,26 +504,9 @@ if [ "$subcommand" = "activity" ]; then
   slack_plain=":git--issue: Issues"$'\n'"${issue_plain}"$'\n'$'\n'":git--ready-for-review: PRs"$'\n'"${pr_plain}"
   terminal_plain="${ICON_ISSUE_OPEN} Issues"$'\n'"${issue_terminal}"$'\n'$'\n'"${ICON_PR_READY} PRs"$'\n'"${pr_terminal}"
 
-  # ── Clipboard ──────────────────────────────────────────────────────
+  # ── Clipboard + terminal display ───────────────────────────────────
 
-  export CLIPBOARD_HTML="$html"
-  export CLIPBOARD_PLAIN="$slack_plain"
-  swift -e '
-import AppKit
-let html = ProcessInfo.processInfo.environment["CLIPBOARD_HTML"]!
-let plain = ProcessInfo.processInfo.environment["CLIPBOARD_PLAIN"]!
-let pb = NSPasteboard.general
-pb.clearContents()
-pb.setString(html, forType: .html)
-pb.setString(plain, forType: .string)
-'
-
-  # ── Terminal display ───────────────────────────────────────────────
-
-  printf '%s\n' "$terminal_plain"
-  echo ""
-  echo "Copied to clipboard — Cmd+V into Slack for clickable links"
-  exit 0
+  finish "$html" "$slack_plain" "$terminal_plain" "Slack for clickable links"
 fi
 
 # ── Field sets per item kind ─────────────────────────────────────────
@@ -847,22 +955,7 @@ if [ "$teams" = true ]; then
   fetch_json
   format_teams_output
 
-  export CLIPBOARD_HTML="$teams_html"
-  export CLIPBOARD_PLAIN="$teams_plain"
-  swift -e '
-import AppKit
-let html = ProcessInfo.processInfo.environment["CLIPBOARD_HTML"]!
-let plain = ProcessInfo.processInfo.environment["CLIPBOARD_PLAIN"]!
-let pb = NSPasteboard.general
-pb.clearContents()
-pb.setString(html, forType: .html)
-pb.setString(plain, forType: .string)
-'
-
-  printf '%s\n' "$teams_plain"
-  echo ""
-  echo "Copied to clipboard — paste into MS Teams for a formatted table"
-  exit 0
+  finish "$teams_html" "$teams_plain" "$teams_plain" "MS Teams for a formatted table"
 fi
 
 if [ "$user_explicit" = true ] && [ ${#users[@]} -gt 0 ]; then
@@ -912,22 +1005,6 @@ else
   format_output
 fi
 
-# ── Clipboard ────────────────────────────────────────────────────────
+# ── Clipboard + terminal display ─────────────────────────────────────
 
-export CLIPBOARD_HTML="$html"
-export CLIPBOARD_PLAIN="$slack_plain"
-swift -e '
-import AppKit
-let html = ProcessInfo.processInfo.environment["CLIPBOARD_HTML"]!
-let plain = ProcessInfo.processInfo.environment["CLIPBOARD_PLAIN"]!
-let pb = NSPasteboard.general
-pb.clearContents()
-pb.setString(html, forType: .html)
-pb.setString(plain, forType: .string)
-'
-
-# ── Terminal display ─────────────────────────────────────────────────
-
-printf '%s\n' "$terminal_plain"
-echo ""
-echo "Copied to clipboard — Cmd+V into Slack for clickable links"
+finish "$html" "$slack_plain" "$terminal_plain" "Slack for clickable links"

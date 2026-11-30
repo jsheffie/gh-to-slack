@@ -1,6 +1,6 @@
 # gh-to-slack
 
-macOS shell scripts that format GitHub CLI (`gh`) output (PRs, issues, etc.) into rich text and copy it to the clipboard for pasting into Slack with clickable links and custom emoji.
+Shell scripts for macOS and Linux that format GitHub CLI (`gh`) output (PRs, issues, etc.) into rich text and copy it to the clipboard for pasting into Slack with clickable links and custom emoji.
 
 ## Scripts
 
@@ -11,9 +11,14 @@ macOS shell scripts that format GitHub CLI (`gh`) output (PRs, issues, etc.) int
 
 ### Homebrew (recommended)
 
+Works on macOS and on Linux ([Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux)):
+
 ```bash
 brew install jsheffie/tap/gh-to-slack
 ```
+
+On Linux, also install the clipboard tool for your session from your distro
+(see [Dependencies](#dependencies)).
 
 ### Manual
 
@@ -26,10 +31,10 @@ brew install jsheffie/tap/gh-to-slack
 2. Download the scripts and make executable:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/jsheffie/gh-to-slack/v1.0.7/scripts/gh-clippy.sh \
+   curl -fsSL https://raw.githubusercontent.com/jsheffie/gh-to-slack/v1.1.0/scripts/gh-clippy.sh \
      -o ~/bin/gh-clippy && chmod +x ~/bin/gh-clippy
 
-   curl -fsSL https://raw.githubusercontent.com/jsheffie/gh-to-slack/v1.0.7/scripts/gh-syms.sh \
+   curl -fsSL https://raw.githubusercontent.com/jsheffie/gh-to-slack/v1.1.0/scripts/gh-syms.sh \
      -o ~/bin/gh-syms && chmod +x ~/bin/gh-syms
    ```
 
@@ -47,18 +52,28 @@ brew install jsheffie/tap/gh-to-slack
 
 ## Dependencies
 
-- macOS (uses `NSPasteboard` via Swift for clipboard access) — `gh-clippy` only
-- [`gh`](https://cli.github.com/) CLI (authenticated) — `gh-clippy` only
-- [`jq`](https://jqlang.github.io/jq/) — `gh-clippy` only
-- [`gh-stack`](https://github.com/github/gh-stack) extension — `gh-clippy stack` only
-- Swift runtime (ships with Xcode / Command Line Tools) — `gh-clippy` only
-- `git` — `gh-syms` only
+- [`gh`](https://cli.github.com/) CLI (authenticated) - `gh-clippy` only
+- [`jq`](https://jqlang.github.io/jq/) - `gh-clippy` only
+- [`gh-stack`](https://github.com/github/gh-stack) extension - `gh-clippy stack` only
+- `git` - `gh-syms` only
+- A clipboard backend - `gh-clippy` only:
+  - **macOS:** Swift runtime (ships with Xcode / Command Line Tools), used for `NSPasteboard`
+  - **Linux, Wayland:** `wl-copy` from [`wl-clipboard`](https://github.com/bugaevc/wl-clipboard) (`pacman -S wl-clipboard`, `apt install wl-clipboard`)
+  - **Linux, X11:** [`xclip`](https://github.com/astrand/xclip) (`pacman -S xclip`, `apt install xclip`)
+
+On macOS the clipboard gets both an HTML and a plain-text version. `wl-copy`
+and `xclip` hold one format per copy, so on Linux the clipboard holds HTML only.
+Slack and MS Teams read the HTML, so links and emoji work the same; pasting into
+a plain-text-only app gives the HTML source.
+
+If no clipboard backend is available (for example over SSH), `gh-clippy` still
+prints its terminal output, then reports why the copy failed and exits 1.
 
 ## Usage
 
 ### gh-clippy
 
-List your recent PRs or issues formatted for Slack. Copies rich text to clipboard — Cmd+V into Slack gives clickable links.
+List your recent PRs or issues formatted for Slack. Copies rich text to clipboard - paste into Slack (Cmd+V on macOS, Ctrl+V on Linux) for clickable links.
 
 **Individual Developer Focused:**
 Defaults to `@me` for status reporting.
@@ -82,6 +97,11 @@ the order given and ignore `--limit`, and PRs and issues can be mixed in one
 list. These fully-qualified specs work from any directory, even one that
 isn't a git repo at all; bare numbers and list mode still require the
 current directory to be a GitHub repo.
+
+A spec names a local clone, not a GitHub `owner/repo`: `gh` picks the GitHub
+repo from that clone's git remote. The spec's own type wins over the
+subcommand (`gh-clippy pr api:issue:9` fetches issue 9). Output lines don't
+include the repo name, but each `#number` links to the right repo.
 
 Output is no longer re-sorted: `pr` and `issue` list in the order the GitHub CLI
 returns, and named items list in the order you passed them. (`activity` still
@@ -143,7 +163,17 @@ gh-syms django --no-strict-nums-only  # Also process django-old, django_bak, etc
 
 ### Terminal Output
 
-Terminal output uses ANSI-colored status icons for quick visual scanning. The `#number` for each PR or issue is a clickable hyperlink in supported terminals (iTerm2, Terminal.app, Warp, etc.).
+Terminal output shows a status icon per line. The `#number` for each PR or issue is a clickable hyperlink in supported terminals (iTerm2, Terminal.app, Warp, Ghostty, kitty, etc.).
+
+Icons are drawn as images where the terminal supports it, and as ANSI-colored glyphs everywhere else:
+
+| Terminal | Icons |
+|---|---|
+| iTerm2, WezTerm | images (iTerm2 inline image protocol) |
+| kitty, Ghostty | images (kitty graphics protocol) |
+| anything else, and inside tmux or other multiplexers | ANSI-colored glyphs |
+
+Set `TERMINAL_ICONS=text`, `inline` (iTerm2 protocol) or `kitty` to override the detection.
 
 ### PR Status Emoji (Slack)
 
@@ -171,7 +201,7 @@ Issues use these status emoji:
 
 1. Fetches PR/issue data as JSON via `gh`
 2. Transforms it with `jq` into HTML (with `<a>` links) and plain text
-3. Copies both formats to the macOS clipboard using an inline Swift snippet — Slack preserves hyperlinks from the HTML pasteboard type
+3. Copies it to the clipboard: on macOS both formats via an inline Swift snippet (`NSPasteboard`), on Linux the HTML via `wl-copy` (Wayland) or `xclip` (X11). Slack preserves hyperlinks from the HTML type
 
 ## License
 
