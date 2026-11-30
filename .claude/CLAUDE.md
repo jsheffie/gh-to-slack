@@ -22,6 +22,10 @@ Slack preserves hyperlinks from the HTML type.
 
 Terminal icons (`render_icon`) are images via the iTerm2 protocol (iTerm2, WezTerm) or the kitty graphics protocol (kitty, Ghostty), else ANSI glyphs. `TERMINAL_ICONS=text|inline|kitty` overrides detection.
 
+### Item specs
+
+`<repo>:<pr|issue>:<number>` arguments (`parse_spec`, `fetch_item`) name items in other repos. A `<repo>` with a slash is a GitHub `owner/repo`, fetched with `gh ... -R`; without one it is a directory under `GH_CLIPPY_WORKSPACE` (default `~/workspace`) and `gh` runs inside that clone. Prefer `owner/repo` when generating specs from GitHub data (search results, URLs): it needs no local clone.
+
 ### The `stack` subcommand
 
 `gh stack view --json` reports only `.pr.{number,url,state}` per branch, but the

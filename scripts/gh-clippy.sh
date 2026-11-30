@@ -216,17 +216,20 @@ Options:
 Arguments:
   NUMBER      A PR/issue number in the current repo (e.g. 12595). The
               subcommand sets the type: "pr 42" is PR #42.
-  SPEC        An item in any local repo: <repodir>:<pr|issue>:<number>,
-              e.g. django:pr:100. See "Multiple repos" below.
+  SPEC        An item in any repo: <owner/repo>:<pr|issue>:<number>, e.g.
+              huvrdata/huvr:pr:100, or <repodir>:<pr|issue>:<number> for a
+              local clone, e.g. django:pr:100. See "Multiple repos" below.
 
   With NUMBERs or SPECs, --all and --limit are ignored, and items print in
   the order listed.
 
 Multiple repos:
-  A SPEC names a local clone, not a GitHub owner/repo. <repodir> is one
-  directory name under ~/workspace (or GH_CLIPPY_WORKSPACE), so django:pr:100
-  runs "gh pr view 100" inside ~/workspace/django, and gh takes the GitHub
-  repo from that clone's git remote.
+  A SPEC names its repo in one of two ways:
+  - owner/repo (has a slash): fetched straight from GitHub with
+    "gh pr view 100 -R huvrdata/huvr". No local clone needed.
+  - repodir (no slash): one directory name under ~/workspace (or
+    GH_CLIPPY_WORKSPACE), so django:pr:100 runs "gh pr view 100" inside
+    ~/workspace/django, and gh takes the GitHub repo from its git remote.
 
   - The SPEC's type wins over the subcommand: "pr api:issue:9" fetches
     issue 9. The subcommand only sets the type of bare NUMBERs.
@@ -237,12 +240,14 @@ Multiple repos:
   - Cannot be combined with --user.
   - Lines read "emoji title #number" without the repo name; each #number
     links to the right repo.
-  - A missing directory or an unknown number stops the run with an error.
+  - A missing directory, unknown repo or unknown number stops the run with
+    an error.
   - stack crosses repos too: piped "gh stack view --json" identifies each PR
     by URL, so its repo comes from the URL and no local clone is needed.
 
+  $(basename "$0") pr huvrdata/huvr:pr:100           # PR 100 in huvrdata/huvr
+  $(basename "$0") pr acme/api:pr:7 acme/web:issue:9 # Two repos, a PR and an issue
   $(basename "$0") pr django:pr:100                  # PR 100 in ~/workspace/django
-  $(basename "$0") pr django:pr:100 api:issue:42     # Two repos, a PR and an issue
   $(basename "$0") issue 7 django:pr:100             # Issue 7 here, then a django PR
 
 Environment:
@@ -583,10 +588,12 @@ JQ_TEAMS_STATUS='
     end
   ) as $status'
 
-# Validate a `<repodir>:<pr|issue>:<number>` argument.
+# Validate a `<repodir|owner/repo>:<pr|issue>:<number>` argument.
 # Returns 1 if the argument contains no colon (i.e. it is a bare number).
 # Exits 1 if it contains a colon but is malformed.
 # On success sets: spec_dir, spec_type, spec_num
+# spec_dir holds either a directory name under WORKSPACE_ROOT or, when it
+# contains a slash, a GitHub owner/repo.
 parse_spec() {
   local arg="$1"
 
@@ -597,9 +604,10 @@ parse_spec() {
     *) return 1 ;;
   esac
 
-  if ! [[ "$arg" =~ ^[^:/]+:(pr|issue):[0-9]+$ ]]; then
+  if ! [[ "$arg" =~ ^[^:/]+(/[^:/]+)?:(pr|issue):[0-9]+$ ]]; then
     echo "Error: invalid item spec '$arg'." >&2
-    echo "Expected <repodir>:<pr|issue>:<number>, e.g. django:pr:100" >&2
+    echo "Expected <repodir>:<pr|issue>:<number> (e.g. django:pr:100)" >&2
+    echo "or <owner/repo>:<pr|issue>:<number> (e.g. huvrdata/huvr:pr:100)." >&2
     exit 1
   fi
 
@@ -744,12 +752,6 @@ fetch_item() {
   local arg="$1"
 
   if parse_spec "$arg"; then
-    local dir="${WORKSPACE_ROOT}/${spec_dir}"
-    if [ ! -d "$dir" ]; then
-      echo "Error: no such repo directory: $dir" >&2
-      exit 1
-    fi
-
     local fields
     if [ "$spec_type" = "pr" ]; then
       fields="$PR_JSON_FIELDS"
@@ -757,13 +759,34 @@ fetch_item() {
       fields="$ISSUE_JSON_FIELDS"
     fi
 
-    local item gh_err_file
+    # owner/repo is fetched straight from GitHub; a repodir runs gh inside
+    # that local clone, which picks the GitHub repo from its git remote.
+    local dir="" where
+    case "$spec_dir" in
+      */*) where="$spec_dir" ;;
+      *)
+        dir="${WORKSPACE_ROOT}/${spec_dir}"
+        where="$dir"
+        if [ ! -d "$dir" ]; then
+          echo "Error: no such repo directory: $dir" >&2
+          exit 1
+        fi
+        ;;
+    esac
+
+    local item gh_err_file ok=true
     gh_err_file=$(mktemp)
-    if ! item=$(cd "$dir" && gh "$spec_type" view "$spec_num" --json "$fields" 2>"$gh_err_file"); then
-      if ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+    if [ -n "$dir" ]; then
+      item=$(cd "$dir" && gh "$spec_type" view "$spec_num" --json "$fields" 2>"$gh_err_file") || ok=false
+    else
+      item=$(gh "$spec_type" view "$spec_num" -R "$spec_dir" --json "$fields" 2>"$gh_err_file") || ok=false
+    fi
+
+    if [ "$ok" = false ]; then
+      if [ -n "$dir" ] && ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
         echo "Error: not a GitHub repository: $dir" >&2
       else
-        echo "Error: could not fetch ${spec_type} #${spec_num} in ${dir}" >&2
+        echo "Error: could not fetch ${spec_type} #${spec_num} in ${where}" >&2
         if [ -s "$gh_err_file" ]; then
           cat "$gh_err_file" >&2
         fi
