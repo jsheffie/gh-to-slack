@@ -78,28 +78,33 @@ List your recent PRs or issues formatted for Slack. Copies rich text to clipboar
 **Individual Developer Focused:**
 Defaults to `@me` for status reporting.
 ```bash
-gh-clippy pr                    # Open, ready-for-review PRs
-gh-clippy pr --all              # All PRs
-gh-clippy pr 12595 12593        # Specific PRs
-gh-clippy pr --limit 20         # Up to 20 PRs
-gh-clippy issue                 # Open issues assigned to me
-gh-clippy issue --all           # All issues
-gh-clippy issue 42 57           # Specific issues
-gh-clippy issue --limit 5       # Show 5 issues
-gh-clippy pr django:pr:100              # PR 100 in ~/workspace/django
-gh-clippy pr django:pr:100 api:issue:99 # Mixed repos and types, listed order
+gh-clippy pr                                 # Open, ready-for-review PRs
+gh-clippy pr --all                           # All PRs
+gh-clippy pr 12595 12593                     # Specific PRs
+gh-clippy pr --limit 20                      # Up to 20 PRs
+gh-clippy issue                              # Open issues assigned to me
+gh-clippy issue --all                        # All issues
+gh-clippy issue 42 57                        # Specific issues
+gh-clippy issue --limit 5                    # Show 5 issues
+gh-clippy pr huvrdata/huvr:pr:100            # PR 100 in huvrdata/huvr
+gh-clippy pr acme/api:pr:7 acme/web:issue:9  # Two repos, a PR and an issue
+gh-clippy pr django:pr:100                   # PR 100 in ~/workspace/django
+gh-clippy pr django:pr:100 api:issue:99      # Local clones, listed order
 ```
 
-Items can be named as `<repodir>:<pr|issue>:<number>` to pull from another
-repository. The repo directory resolves under `~/workspace` — set
-`GH_CLIPPY_WORKSPACE` to use a different root. Explicitly named items print in
-the order given and ignore `--limit`, and PRs and issues can be mixed in one
-list. These fully-qualified specs work from any directory, even one that
-isn't a git repo at all; bare numbers and list mode still require the
-current directory to be a GitHub repo.
+Items from other repositories are named with a spec,
+`<repo>:<pr|issue>:<number>`, where `<repo>` is either:
 
-A spec names a local clone, not a GitHub `owner/repo`: `gh` picks the GitHub
-repo from that clone's git remote. The spec's own type wins over the
+- **`owner/repo`** (contains a slash): fetched straight from GitHub with
+  `gh ... -R owner/repo`. No local clone needed.
+- **a directory name** under `~/workspace` (set `GH_CLIPPY_WORKSPACE` to use a
+  different root): `gh` runs inside that clone and picks the GitHub repo from
+  its git remote.
+
+Explicitly named items print in the order given and ignore `--limit`, and PRs
+and issues can be mixed in one list. Specs work from any directory, even one
+that isn't a git repo at all; bare numbers and list mode still require the
+current directory to be a GitHub repo. The spec's own type wins over the
 subcommand (`gh-clippy pr api:issue:9` fetches issue 9). Output lines don't
 include the repo name, but each `#number` links to the right repo.
 
